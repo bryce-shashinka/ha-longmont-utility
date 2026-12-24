@@ -67,3 +67,44 @@ def test_archive_reads_legacy_empty_state() -> None:
 
     assert asyncio.run(archive.async_read()) == ()
 
+
+def test_after_a_meter_switch_older_readings_are_kept_and_gaps_filled(
+    csv_payload_factory,
+) -> None:
+    from datetime import datetime
+
+    store = MemoryStore()
+    archive = SourceArchive(store)
+    asyncio.run(archive.async_upsert((parsed_day(csv_payload_factory, "0.125"),)))
+    # Drop one interval to simulate a gap the old meter never reported.
+    assert store.data is not None
+    del store.data["readings"]["2026-08-05T06:00:00+00:00"]
+
+    asyncio.run(
+        archive.async_upsert(
+            (parsed_day(csv_payload_factory, "0.250"),),
+            keep_existing_before=datetime(2026, 8, 6, tzinfo=DENVER),
+        )
+    )
+
+    readings = store.data["readings"]
+    assert readings["2026-08-05T06:00:00+00:00"] == "0.250"
+    assert readings["2026-08-05T06:15:00+00:00"] == "0.125"
+
+
+def test_readings_on_or_after_the_switch_are_replaced(csv_payload_factory) -> None:
+    from datetime import datetime
+
+    store = MemoryStore()
+    archive = SourceArchive(store)
+    asyncio.run(archive.async_upsert((parsed_day(csv_payload_factory, "0.125"),)))
+
+    asyncio.run(
+        archive.async_upsert(
+            (parsed_day(csv_payload_factory, "0.250"),),
+            keep_existing_before=datetime(2026, 8, 5, tzinfo=DENVER),
+        )
+    )
+
+    assert store.data is not None
+    assert set(store.data["readings"].values()) == {"0.250"}
