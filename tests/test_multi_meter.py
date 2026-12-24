@@ -147,10 +147,131 @@ def test_cross_origin_account_links_are_never_followed() -> None:
     page = TWO_ACCOUNT_HTML.replace(
         "/app/capricorn?para=selectAccount", "https://example.invalid/x?para=s", 1
     )
-    client = _client([], page)
+    session = FakeSession(
+        [
+            FakeResponse(text="account selected"),
+            FakeResponse(text=METER_HTML.replace("meter-test-1", "meter-new-8112")),
+        ]
+    )
+    client = LongmontPortalClient(session, "person@example.invalid", "not-a-secret")
+    client._account_page = page
 
-    with pytest.raises(PortalProtocolError, match="account link changed"):
+    meters = asyncio.run(client.discover_meters())
+
+    assert [m.meter_ref for m in meters] == ["meter-new-8112"]
+    assert all("example.invalid" not in url for _, url, _ in session.requests)
+
+
+def test_same_origin_absolute_account_links_are_followed() -> None:
+    page = TWO_ACCOUNT_HTML.replace(
+        "/app/capricorn?para=selectAccount",
+        "https://portal.example.test/app/capricorn?para=selectAccount",
+    )
+    session = FakeSession(
+        [
+            FakeResponse(text="account selected"),
+            FakeResponse(text=METER_HTML),
+            FakeResponse(text="account selected"),
+            FakeResponse(text=METER_HTML.replace("meter-test-1", "meter-new-8112")),
+        ]
+    )
+    client = LongmontPortalClient(
+        session,
+        "person@example.invalid",
+        "not-a-secret",
+        base_url="https://portal.example.test",
+    )
+    client._account_page = page
+
+    meters = asyncio.run(client.discover_meters())
+
+    assert len(meters) == 2
+    assert session.requests[0][1].startswith(
+        "https://portal.example.test/app/capricorn?para=selectAccount"
+    )
+
+
+def test_javascript_links_are_not_accounts() -> None:
+    page = ACCOUNT_HTML + (
+        "<a href=\"javascript:go('capricorn?inAccountNumber=A2')\">x</a>"
+    )
+    client = _client([FakeResponse(text=METER_HTML)], page)
+
+    meters = asyncio.run(client.discover_meters())
+
+    assert [m.account_ref for m in meters] == ["acct-test-1"]
+
+
+def test_one_broken_account_does_not_hide_the_others() -> None:
+    session = FakeSession(
+        [
+            FakeResponse(status=404),
+            FakeResponse(text="account selected"),
+            FakeResponse(text=METER_HTML.replace("meter-test-1", "meter-new-8112")),
+        ]
+    )
+    client = LongmontPortalClient(session, "person@example.invalid", "not-a-secret")
+    client._account_page = TWO_ACCOUNT_HTML
+
+    meters = asyncio.run(client.discover_meters())
+
+    assert [m.account_ref for m in meters] == ["acct-new-2112"]
+
+
+def test_the_same_meter_under_two_accounts_is_offered_once() -> None:
+    session = FakeSession(
+        [
+            FakeResponse(text="account selected"),
+            FakeResponse(text=METER_HTML),
+            FakeResponse(text="account selected"),
+            FakeResponse(text=METER_HTML),
+        ]
+    )
+    client = LongmontPortalClient(session, "person@example.invalid", "not-a-secret")
+    client._account_page = TWO_ACCOUNT_HTML
+
+    assert len(asyncio.run(client.discover_meters())) == 1
+
+
+def test_placeholder_and_disabled_options_are_not_meters() -> None:
+    page = """
+    <form name="hydroInquiry"><select id="selectedMeterId">
+      <option value="0">-- Select --</option>
+      <option value="-1" disabled>None</option>
+      <option value="meter-a-0001">Acct acct-test-1 meter</option>
+    </select></form>
+    """
+    client = _client([FakeResponse(text=page)], ACCOUNT_HTML)
+
+    meters = asyncio.run(client.discover_meters())
+
+    assert [m.meter_ref for m in meters] == ["meter-a-0001"]
+    assert "acct-test-1" not in meters[0].label
+
+
+def test_a_maintenance_page_is_not_reported_as_no_meters() -> None:
+    client = _client(
+        [FakeResponse(text="<html>Down for maintenance</html>")], ACCOUNT_HTML
+    )
+
+    with pytest.raises(PortalProtocolError) as raised:
         asyncio.run(client.discover_meters())
+    assert not isinstance(raised.value, NoMetersFound)
+
+
+def test_a_login_page_instead_of_an_export_key_is_session_expiry() -> None:
+    login = (
+        '<form method="post" action="/app/x"><input name="accessCode">'
+        '<input name="password"></form>'
+    )
+    with pytest.raises(SessionExpired):
+        _download(
+            [
+                FakeResponse(text=METER_HTML),
+                FakeResponse(text="ok"),
+                FakeResponse(text=login),
+            ]
+        )
 
 
 # Refresh: stored account/meter after a move --------------------------------

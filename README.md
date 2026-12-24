@@ -107,9 +107,11 @@ City's read dates differ.
   lists every smart electric meter the login can see (labelled by the portal's
   own description, or the last four characters of the meter reference).
 - After a move or meter replacement, open the entry and choose
-  **Reconfigure** to pick the new meter. Leave the login fields blank to keep
-  the stored login. The statistic IDs do not change, so history and the Energy
-  dashboard selection carry over.
+  **Reconfigure** to pick the new meter. Leave the password blank to keep the
+  stored login. The statistic IDs do not change, so history and the Energy
+  dashboard selection carry over. Readings already imported before the switch
+  date are kept; the new meter only fills gaps before that date, so if the
+  previous meter stopped reporting the gap is filled from the new meter.
 - If the configured account or meter disappears from the portal, or the login
   has no authorized account (for example expired guest access), a repair issue
   names the problem and imports pause until it is fixed. Other refresh errors

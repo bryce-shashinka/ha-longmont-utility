@@ -156,6 +156,8 @@ class _Option:
 
 
 METER_FIELD = "selectedMeterId"
+PLACEHOLDER_OPTION_VALUES = frozenset({"0", "none", "null", "select"})
+METER_PAGE_MARKERS = ("smartMeterConsumV3", "hydroInquiry", METER_FIELD)
 MAX_LABEL_LENGTH = 80
 MAX_EXPORT_KEY_LENGTH = 4096
 
@@ -195,7 +197,13 @@ class _PortalHtmlParser(HTMLParser):
             )
         elif tag == "option" and self._in_meter_select:
             value = (values.get("value") or "").strip()
-            self._option = _Option(value) if value else None
+            usable = (
+                value
+                and "disabled" not in values
+                and value not in PLACEHOLDER_OPTION_VALUES
+                and not value.startswith("-")
+            )
+            self._option = _Option(value) if usable else None
             if self._option is not None:
                 self.meter_options.append(self._option)
         elif tag == "a" and values.get("href"):
@@ -230,12 +238,13 @@ def _ending(reference: str) -> str:
     return reference[-4:]
 
 
-def _clean_label(text: str, reference: str) -> str:
+def _clean_label(text: str, *references: str) -> str:
     """Return a bounded, single-line label that never shows a full reference."""
 
     label = " ".join(text.split())
-    if reference and reference in label:
-        label = label.replace(reference, f"…{_ending(reference)}")
+    for reference in references:
+        if reference and reference in label:
+            label = label.replace(reference, f"…{_ending(reference)}")
     return label[:MAX_LABEL_LENGTH]
 
 
@@ -245,34 +254,44 @@ class _Account:
     path: str | None
 
 
-def _accounts(account_page: str) -> tuple[_Account, ...]:
+def _accounts(account_page: str, base_url: str) -> tuple[_Account, ...]:
     """Return authorized accounts, in page order, from the account page links."""
 
+    base = urlparse(base_url)
     found: dict[str, _Account] = {}
     for href in _parse_html(account_page).refresh_hrefs:
-        parsed = urlparse(href)
+        parsed = urlparse(href.strip())
+        if parsed.scheme not in ("", "http", "https"):
+            continue  # javascript: and other pseudo-links are not account links
         refs = parse_qs(parsed.query).get("inAccountNumber", [])
         if len(refs) != 1 or not refs[0].strip():
             continue
         ref = refs[0].strip()
         # Follow only same-origin portal application links.
+        same_origin = not parsed.netloc or (
+            bool(base.netloc)
+            and parsed.scheme == base.scheme
+            and parsed.netloc == base.netloc
+        )
         path: str | None = None
-        if not parsed.scheme and not parsed.netloc:
+        if same_origin and not (parsed.scheme and not parsed.netloc):
             if parsed.path.startswith("/app/"):
                 path = f"{parsed.path}?{parsed.query}"
-            elif parsed.path in ("capricorn", "./capricorn"):
+            elif not parsed.netloc and parsed.path in ("capricorn", "./capricorn"):
                 path = f"/app/capricorn?{parsed.query}"
         found.setdefault(ref, _Account(ref, path))
     return tuple(found.values())
 
 
-def _meters(meter_page: str) -> tuple[tuple[str, str], ...]:
+def _meters(meter_page: str, account_ref: str) -> tuple[tuple[str, str], ...]:
     """Return (meter reference, page label) pairs shown on the smart-meter page."""
 
     parser = _parse_html(meter_page)
     found: dict[str, str] = {}
     for option in parser.meter_options:
-        found.setdefault(option.value, _clean_label(option.text, option.value))
+        found.setdefault(
+            option.value, _clean_label(option.text, option.value, account_ref)
+        )
     for value in parser.meter_inputs:
         found.setdefault(value, "")
     return tuple(found.items())
@@ -280,6 +299,13 @@ def _meters(meter_page: str) -> tuple[tuple[str, str], ...]:
 
 def _is_session_expired(url: str) -> bool:
     return urlparse(url).path.endswith(("/sessionExpired.jsp", "/login.jsp"))
+
+
+def _is_login_page(payload: str) -> bool:
+    return any(
+        "accessCode" in form.fields and "password" in form.fields
+        for form in _parse_html(payload).forms
+    )
 
 
 def _looks_like_export_key(payload: str) -> bool:
@@ -309,6 +335,7 @@ class LongmontPortalClient:
         self._ssl_context = ssl_context or portal_ssl_context()
         self._lock = asyncio.Lock()
         self._account_page: str | None = None
+        self.meter_verified = False
 
     async def _text(self, method: str, path: str, **kwargs: Any) -> tuple[str, str]:
         kwargs.setdefault("timeout", ClientTimeout(total=30))
@@ -376,7 +403,7 @@ class LongmontPortalClient:
     def _authorized_accounts(self) -> tuple[_Account, ...]:
         if self._account_page is None:
             raise PortalProtocolError("utility portal session is not authenticated")
-        accounts = _accounts(self._account_page)
+        accounts = _accounts(self._account_page, self._base_url)
         _LOGGER.debug("Portal lists %d authorized account(s)", len(accounts))
         if not accounts:
             raise NoAuthorizedAccounts(
@@ -398,11 +425,14 @@ class LongmontPortalClient:
         if _is_session_expired(final_url):
             raise SessionExpired("utility portal session expired")
 
-    async def _meter_page_refs(self) -> tuple[tuple[str, str], ...]:
+    async def _meter_page_refs(self, account_ref: str) -> tuple[tuple[str, str], ...]:
         meter_html, final_url = await self._text("GET", SMART_METER_PATH)
-        if _is_session_expired(final_url):
+        if _is_session_expired(final_url) or _is_login_page(meter_html):
             raise SessionExpired("utility portal session expired")
-        meters = _meters(meter_html)
+        if not any(marker in meter_html for marker in METER_PAGE_MARKERS):
+            # A maintenance or interstitial page is not evidence of "no meters".
+            raise PortalProtocolError("utility portal smart-meter page changed")
+        meters = _meters(meter_html, account_ref)
         _LOGGER.debug("Smart-meter page lists %d meter(s)", len(meters))
         return meters
 
@@ -412,9 +442,24 @@ class LongmontPortalClient:
         async with self._lock:
             accounts = self._authorized_accounts()
             discovered: list[MeterInfo] = []
+            seen: set[str] = set()
             for account in accounts:
-                await self._select_account(account, accounts)
-                for meter_ref, page_label in await self._meter_page_refs():
+                try:
+                    await self._select_account(account, accounts)
+                    page_meters = await self._meter_page_refs(account.ref)
+                except SessionExpired:
+                    raise
+                except PortalProtocolError:
+                    if len(accounts) == 1:
+                        raise
+                    # One unusable account (e.g. closed after a move) must not
+                    # hide the meters on the others.
+                    _LOGGER.debug("Skipping an account whose meter page failed")
+                    continue
+                for meter_ref, page_label in page_meters:
+                    if meter_ref in seen:
+                        continue
+                    seen.add(meter_ref)
                     label = page_label or f"Electric meter ending {_ending(meter_ref)}"
                     if len(accounts) > 1:
                         label = f"{label} (account ending {_ending(account.ref)})"
@@ -443,7 +488,7 @@ class LongmontPortalClient:
                 "the configured utility account is no longer authorized for this login"
             )
         await self._select_account(account, accounts)
-        meters = await self._meter_page_refs()
+        meters = await self._meter_page_refs(account.ref)
         if not meters:
             raise NoMetersFound(
                 "the utility portal shows no smart electric meter for the "
@@ -454,6 +499,7 @@ class LongmontPortalClient:
                 "the configured electric meter is no longer listed on the utility "
                 "account"
             )
+        self.meter_verified = True
 
     async def download_usage(
         self,
@@ -466,6 +512,7 @@ class LongmontPortalClient:
         if end < start or (end - start).days >= 90:
             raise PortalProtocolError("usage range must be between 1 and 90 days")
         async with self._lock:
+            self.meter_verified = False
             await self._prepare_meter(meter)
             _, final_url = await self._text(
                 "POST",
@@ -485,7 +532,7 @@ class LongmontPortalClient:
                 raise SessionExpired("utility portal session expired")
             export_key, final_url = await self._text("GET", EXPORT_KEY_PATH)
             export_key = export_key.strip()
-            if _is_session_expired(final_url):
+            if _is_session_expired(final_url) or _is_login_page(export_key):
                 raise SessionExpired("utility portal session expired")
             if not export_key:
                 raise ExportFailed("utility portal returned no export key")

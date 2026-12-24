@@ -18,6 +18,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .client import (
     AccountNotFound,
+    ExportFailed,
     InvalidAuth,
     LongmontPortalClient,
     MeterInfo,
@@ -30,6 +31,7 @@ from .const import (
     CONF_ACCOUNT_REF,
     CONF_BILLING_CYCLE_START_DAY,
     CONF_METER_REF,
+    CONF_METER_SINCE,
     CONF_STATISTIC_SUFFIX,
     DEFAULT_BILLING_CYCLE_START_DAY,
     DOMAIN,
@@ -61,6 +63,12 @@ METER_ISSUE_ERRORS: tuple[type[PortalError], ...] = (
     NoMetersFound,
     MeterNotFound,
 )
+# Raise the repair only once the problem has persisted, so a one-off odd portal
+# page does not tell the user to reconfigure.
+METER_ISSUE_AFTER = timedelta(hours=1)
+# entry_id -> when the current run of meter problems began. Module level because
+# setup retries create a new coordinator for every attempt.
+_meter_problem_since: dict[str, datetime] = {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,10 +222,32 @@ class LongmontDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         return f"{DOMAIN}:{self._entry.data[CONF_STATISTIC_SUFFIX]}_energy_cost"
 
+    def _meter_since(self) -> datetime | None:
+        """Return when the current meter took over after a reconfigure.
+
+        Readings already archived before this instant came from the previous
+        meter and are kept; the new meter only fills gaps there.
+        """
+
+        since = self._entry.data.get(CONF_METER_SINCE)
+        if not since:
+            return None
+        return datetime.combine(
+            date.fromisoformat(str(since)), datetime.min.time(), self._zone
+        )
+
     def _meter_issue_id(self) -> str:
         return f"meter_unavailable_{self._entry.entry_id}"
 
+    def _clear_meter_issue(self) -> None:
+        _meter_problem_since.pop(self._entry.entry_id, None)
+        ir.async_delete_issue(self.hass, DOMAIN, self._meter_issue_id())
+
     def _raise_meter_issue(self, err: PortalError) -> None:
+        now = datetime.now(UTC)
+        since = _meter_problem_since.setdefault(self._entry.entry_id, now)
+        if now - since < METER_ISSUE_AFTER:
+            return
         ir.async_create_issue(
             self.hass,
             DOMAIN,
@@ -240,8 +270,19 @@ class LongmontDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
             )
             local_today = datetime.now(self._zone).date()
             start, end = refresh_window(local_today, initial=self._initial)
-            days = await self._client.download_usage(meter, start, end)
-            await self.archive.async_upsert(days)
+            try:
+                days = await self._client.download_usage(meter, start, end)
+            except ExportFailed:
+                if not self._initial:
+                    raise
+                # A long initial window is the riskiest export; fall back to the
+                # routine window so recent usage still imports.
+                _LOGGER.debug("Initial export failed; retrying the routine window")
+                start, end = refresh_window(local_today, initial=False)
+                days = await self._client.download_usage(meter, start, end)
+            await self.archive.async_upsert(
+                days, keep_existing_before=self._meter_since()
+            )
             readings = await self.archive.async_read()
             async_import_consumption_statistics(self.hass, self.statistic_id, readings)
             self._import_cost(readings)
@@ -255,10 +296,12 @@ class LongmontDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 await self._async_reprice_retained()
             if isinstance(err, METER_ISSUE_ERRORS):
                 self._raise_meter_issue(err)
+            elif getattr(self._client, "meter_verified", False):
+                self._clear_meter_issue()
             _LOGGER.debug("Longmont refresh failed (%s): %s", err.category, err)
             raise UpdateFailed(f"utility portal refresh failed: {err}") from err
 
-        ir.async_delete_issue(self.hass, DOMAIN, self._meter_issue_id())
+        self._clear_meter_issue()
         self._initial = False
         latest = readings[-1].start if readings else None
         return CoordinatorData(datetime.now(UTC), latest)

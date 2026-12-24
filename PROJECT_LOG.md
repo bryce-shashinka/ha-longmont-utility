@@ -254,4 +254,19 @@ packages.
   references, keys or page content. The user step no longer echoes the
   password back as a suggested value after an error.
 - No config-entry migration is needed: stored data keys are unchanged.
+- Adversarial review follow-ups: placeholder/disabled `<option>`s are not
+  meters; `javascript:` links are not accounts; same-origin absolute account
+  links are followed; one unusable account no longer hides the others during
+  discovery; meters are deduplicated across accounts; a page without the
+  smart-meter markers is a protocol error, not "no meters"; a login page in
+  place of the export key is session expiry; account references are redacted
+  from labels.
+- Meter repair issues appear only after the problem persists for an hour, and
+  are cleared once the meter is found again even if a later step fails.
+  Removing an entry deletes its repair issues.
+- If the 90-day initial export fails, the refresh retries with the routine
+  7-day window.
+- Reconfigure to a different meter stores `meter_since` (today, local);
+  readings already archived before that date are kept and the new meter only
+  fills gaps there. A changed email requires its password.
 

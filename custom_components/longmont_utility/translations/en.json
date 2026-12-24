@@ -10,7 +10,8 @@
       "cannot_connect": "Unable to connect to the utility portal.",
       "invalid_auth": "Invalid email or password.",
       "no_accounts": "This login has no utility account authorized. If it is a guest login, check that guest access is still granted and has not expired.",
-      "no_meters": "The utility portal shows no smart electric meter for this login."
+      "no_meters": "The utility portal shows no smart electric meter for this login.",
+      "password_required": "Enter the password for the new email."
     },
     "step": {
       "user": {
@@ -36,7 +37,7 @@
       },
       "reconfigure": {
         "title": "Change Longmont meter",
-        "description": "Leave the fields blank to keep the stored login. The next step lists every electric meter the login can see.",
+        "description": "Leave the password blank to keep the stored login. The next step lists every electric meter the login can see.",
         "data": {
           "username": "Email",
           "password": "Password"
@@ -89,19 +90,19 @@
     },
     "no_accounts": {
       "title": "Longmont login has no utility account",
-      "description": "The utility portal login for \"{title}\" no longer has any utility account authorized. If it is a guest login, the account owner must grant (or renew) Smart Meter :: Electricity guest access. Then open Settings > Devices & services > Longmont Utility, choose Reconfigure on \"{title}\", and pick the current meter. Imports are paused until then."
+      "description": "The utility portal login for \"{title}\" no longer has any utility account authorized. If it is a guest login, the account owner must grant (or renew) Smart Meter :: Electricity guest access. Then open Settings > Devices & services > Longmont Utility, choose Reconfigure on \"{title}\", and pick the current meter. Usage imports stop until then."
     },
     "account_not_found": {
       "title": "Longmont utility account no longer available",
-      "description": "The utility account configured for \"{title}\" is no longer authorized for its portal login (for example after moving or closing an account). Open Settings > Devices & services > Longmont Utility, choose Reconfigure on \"{title}\", and pick the current meter. Imports are paused until then."
+      "description": "The utility account configured for \"{title}\" is no longer authorized for its portal login (for example after moving or closing an account). Open Settings > Devices & services > Longmont Utility, choose Reconfigure on \"{title}\", and pick the current meter. Usage imports stop until then."
     },
     "no_meters": {
       "title": "No Longmont smart electric meter found",
-      "description": "The utility portal shows no smart electric meter for the account configured for \"{title}\". Open Settings > Devices & services > Longmont Utility, choose Reconfigure on \"{title}\", and pick the current meter. Imports are paused until then."
+      "description": "The utility portal shows no smart electric meter for the account configured for \"{title}\". Open Settings > Devices & services > Longmont Utility, choose Reconfigure on \"{title}\", and pick the current meter. Usage imports stop until then."
     },
     "meter_not_found": {
       "title": "Longmont electric meter no longer listed",
-      "description": "The electric meter configured for \"{title}\" is no longer listed on its utility account (for example after a move or meter replacement). Open Settings > Devices & services > Longmont Utility, choose Reconfigure on \"{title}\", and pick the current meter. Imports are paused until then."
+      "description": "The electric meter configured for \"{title}\" is no longer listed on its utility account (for example after a move or meter replacement). Open Settings > Devices & services > Longmont Utility, choose Reconfigure on \"{title}\", and pick the current meter. Usage imports stop until then."
     }
   }
 }

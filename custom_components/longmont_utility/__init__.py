@@ -3,6 +3,7 @@
 from aiohttp import CookieJar
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME, Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.storage import Store
 
@@ -48,7 +49,13 @@ async def async_unload_entry(hass: HomeAssistant, entry: LongmontConfigEntry) ->
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: LongmontConfigEntry) -> None:
-    """Remove the retained archives when their config entry is deleted."""
+    """Remove the retained archives and repairs when the entry is deleted."""
+
+    for issue_id in (
+        f"meter_unavailable_{entry.entry_id}",
+        f"rates_unreadable_{entry.entry_id}",
+    ):
+        ir.async_delete_issue(hass, DOMAIN, issue_id)
 
     for version, kind in (
         (SOURCE_STORE_VERSION, "source"),

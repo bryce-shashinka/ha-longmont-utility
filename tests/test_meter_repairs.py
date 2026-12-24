@@ -46,11 +46,18 @@ def _coordinator(monkeypatch, error: Exception):
     import custom_components.longmont_utility.coordinator as module
 
     created: list[tuple[str, dict[str, Any]]] = []
+    deleted: list[str] = []
     monkeypatch.setattr(
         module.ir,
         "async_create_issue",
         lambda hass, domain, issue_id, **kwargs: created.append((issue_id, kwargs)),
     )
+    monkeypatch.setattr(
+        module.ir,
+        "async_delete_issue",
+        lambda hass, domain, issue_id: deleted.append(issue_id),
+    )
+    monkeypatch.setattr(module, "_meter_problem_since", {})
     coordinator = module.LongmontDataUpdateCoordinator.__new__(
         module.LongmontDataUpdateCoordinator
     )
@@ -65,6 +72,7 @@ def _coordinator(monkeypatch, error: Exception):
         return False
 
     coordinator._async_check_rates = no_rate_change
+    coordinator.deleted = deleted
     return coordinator, created
 
 
@@ -78,6 +86,9 @@ def _coordinator(monkeypatch, error: Exception):
     ],
 )
 def test_meter_problems_raise_a_specific_repair(monkeypatch, error, key) -> None:
+    import custom_components.longmont_utility.coordinator as module
+
+    monkeypatch.setattr(module, "METER_ISSUE_AFTER", module.timedelta(0))
     coordinator, created = _coordinator(monkeypatch, error)
 
     with pytest.raises(UpdateFailed) as raised:
@@ -101,6 +112,49 @@ def test_transient_export_failures_name_the_cause_without_a_repair(
     with pytest.raises(UpdateFailed, match=r"export request failed \(HTTP 500\)"):
         asyncio.run(coordinator._async_update_data())
     assert created == []
+
+
+def test_a_brief_meter_problem_does_not_raise_a_repair(monkeypatch) -> None:
+    coordinator, created = _coordinator(monkeypatch, MeterNotFound("x"))
+
+    with pytest.raises(UpdateFailed):
+        asyncio.run(coordinator._async_update_data())
+    assert created == []
+
+
+def test_export_failure_after_the_meter_was_found_clears_the_meter_repair(
+    monkeypatch,
+) -> None:
+    coordinator, _ = _coordinator(monkeypatch, ExportFailed("x"))
+    coordinator._client.meter_verified = True
+
+    with pytest.raises(UpdateFailed):
+        asyncio.run(coordinator._async_update_data())
+    assert coordinator.deleted == ["meter_unavailable_entry-test"]
+
+
+def test_initial_export_failure_retries_the_routine_window(monkeypatch) -> None:
+    from datetime import date
+
+    calls: list[tuple[date, date]] = []
+
+    class _Client:
+        meter_verified = True
+
+        async def authenticate(self) -> None:
+            return None
+
+        async def download_usage(self, meter, start, end):
+            calls.append((start, end))
+            raise ExportFailed("x")
+
+    coordinator, _ = _coordinator(monkeypatch, ExportFailed("x"))
+    coordinator._client = _Client()
+    coordinator._initial = True
+
+    with pytest.raises(UpdateFailed):
+        asyncio.run(coordinator._async_update_data())
+    assert [(end - start).days for start, end in calls] == [89, 6]
 
 
 # Reconfigure ----------------------------------------------------------------
@@ -185,6 +239,28 @@ def test_switching_meters_keeps_the_statistic_and_updates_unique_id(
     assert data["account_ref"] == "acct-new-2112"
     assert data["meter_ref"] == "meter-new-8112"
     assert "statistic_suffix" not in data
+    assert "meter_since" in data
+
+
+def test_reselecting_the_same_meter_does_not_set_a_switch_date(monkeypatch) -> None:
+    flow, _, updates = _flow(monkeypatch)
+    asyncio.run(flow.async_step_reconfigure({}))
+    same = opaque_meter_unique_id(OLD.account_ref, OLD.meter_ref)
+
+    asyncio.run(flow.async_step_reconfigure_meter({"meter_ref": same}))
+
+    assert "meter_since" not in updates[0]["data_updates"]
+
+
+def test_a_new_email_needs_its_password(monkeypatch) -> None:
+    flow, validated, _ = _flow(monkeypatch)
+
+    result = asyncio.run(
+        flow.async_step_reconfigure({"username": "other@example.invalid"})
+    )
+
+    assert result["errors"] == {"base": "password_required"}
+    assert validated == []
 
 
 def test_switching_to_a_meter_another_entry_owns_aborts(monkeypatch) -> None:
