@@ -17,9 +17,13 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .client import (
+    AccountNotFound,
     InvalidAuth,
     LongmontPortalClient,
     MeterInfo,
+    MeterNotFound,
+    NoAuthorizedAccounts,
+    NoMetersFound,
     PortalError,
 )
 from .const import (
@@ -49,6 +53,14 @@ from .statistics import (
 from .tariff import CurrentRate, current_rate
 
 _LOGGER = logging.getLogger(__name__)
+
+# Portal failures that retrying cannot fix: the configured meter needs attention.
+METER_ISSUE_ERRORS: tuple[type[PortalError], ...] = (
+    NoAuthorizedAccounts,
+    AccountNotFound,
+    NoMetersFound,
+    MeterNotFound,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,6 +214,20 @@ class LongmontDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         return f"{DOMAIN}:{self._entry.data[CONF_STATISTIC_SUFFIX]}_energy_cost"
 
+    def _meter_issue_id(self) -> str:
+        return f"meter_unavailable_{self._entry.entry_id}"
+
+    def _raise_meter_issue(self, err: PortalError) -> None:
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            self._meter_issue_id(),
+            is_fixable=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key=err.category,
+            translation_placeholders={"title": self._entry.title},
+        )
+
     @override
     async def _async_update_data(self) -> CoordinatorData:
         rates_changed = await self._async_check_rates()
@@ -227,8 +253,12 @@ class LongmontDataUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
         except PortalError as err:
             if rates_changed:
                 await self._async_reprice_retained()
-            raise UpdateFailed("utility portal refresh failed") from err
+            if isinstance(err, METER_ISSUE_ERRORS):
+                self._raise_meter_issue(err)
+            _LOGGER.debug("Longmont refresh failed (%s): %s", err.category, err)
+            raise UpdateFailed(f"utility portal refresh failed: {err}") from err
 
+        ir.async_delete_issue(self.hass, DOMAIN, self._meter_issue_id())
         self._initial = False
         latest = readings[-1].start if readings else None
         return CoordinatorData(datetime.now(UTC), latest)

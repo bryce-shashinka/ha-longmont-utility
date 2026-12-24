@@ -22,6 +22,8 @@ from .client import (
     InvalidAuth,
     LongmontPortalClient,
     MeterInfo,
+    NoAuthorizedAccounts,
+    NoMetersFound,
     PortalError,
     async_portal_ssl_context,
 )
@@ -70,6 +72,52 @@ class LongmontUtilityConfigFlow(ConfigFlow, domain=DOMAIN):
         await client.authenticate()
         self._meters = await client.discover_meters()
 
+    async def _async_try_validate(
+        self, username: str, password: str, errors: dict[str, str]
+    ) -> bool:
+        """Validate credentials and discover meters, recording a form error."""
+
+        try:
+            await self._async_validate(username, password)
+        except InvalidAuth:
+            errors["base"] = "invalid_auth"
+        except NoAuthorizedAccounts:
+            errors["base"] = "no_accounts"
+        except NoMetersFound:
+            errors["base"] = "no_meters"
+        except PortalError:
+            errors["base"] = "cannot_connect"
+        else:
+            return True
+        return False
+
+    def _meter_choices(self) -> dict[str, str]:
+        return {
+            opaque_meter_unique_id(meter.account_ref, meter.meter_ref): meter.label
+            for meter in self._meters
+        }
+
+    def _selected_meter(self, selected: str) -> MeterInfo | None:
+        return next(
+            (
+                item
+                for item in self._meters
+                if opaque_meter_unique_id(item.account_ref, item.meter_ref) == selected
+            ),
+            None,
+        )
+
+    def _meter_schema(self, default: str | None = None) -> vol.Schema:
+        choices = self._meter_choices()
+        if default not in choices:
+            default = next(iter(choices)) if len(choices) == 1 else None
+        key = (
+            vol.Required(CONF_METER_REF, default=default)
+            if default is not None
+            else vol.Required(CONF_METER_REF)
+        )
+        return vol.Schema({key: vol.In(choices)})
+
     @override
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -78,13 +126,7 @@ class LongmontUtilityConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             username = str(user_input[CONF_USERNAME]).strip()
             password = str(user_input[CONF_PASSWORD])
-            try:
-                await self._async_validate(username, password)
-            except InvalidAuth:
-                errors["base"] = "invalid_auth"
-            except PortalError:
-                errors["base"] = "cannot_connect"
-            else:
+            if await self._async_try_validate(username, password, errors):
                 self._credentials = {
                     CONF_USERNAME: username,
                     CONF_PASSWORD: password,
@@ -99,7 +141,7 @@ class LongmontUtilityConfigFlow(ConfigFlow, domain=DOMAIN):
                         vol.Required(CONF_PASSWORD): str,
                     }
                 ),
-                user_input,
+                {CONF_USERNAME: user_input[CONF_USERNAME]} if user_input else None,
             ),
             errors=errors,
         )
@@ -109,18 +151,13 @@ class LongmontUtilityConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Select an authorized electric meter."""
 
-        choices = {
-            opaque_meter_unique_id(meter.account_ref, meter.meter_ref): meter.label
-            for meter in self._meters
-        }
         if user_input is not None:
-            selected = str(user_input[CONF_METER_REF])
-            meter = next(
-                item
-                for item in self._meters
-                if opaque_meter_unique_id(item.account_ref, item.meter_ref) == selected
+            meter = self._selected_meter(str(user_input[CONF_METER_REF]))
+            if meter is None:
+                return self.async_abort(reason="meter_not_listed")
+            await self.async_set_unique_id(
+                opaque_meter_unique_id(meter.account_ref, meter.meter_ref)
             )
-            await self.async_set_unique_id(selected)
             self._abort_if_unique_id_configured()
             return self.async_create_entry(
                 title="Longmont electricity",
@@ -131,9 +168,81 @@ class LongmontUtilityConfigFlow(ConfigFlow, domain=DOMAIN):
                     CONF_STATISTIC_SUFFIX: uuid4().hex,
                 },
             )
+        return self.async_show_form(step_id="meter", data_schema=self._meter_schema())
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Re-check the login and choose which meter this entry follows.
+
+        Blank fields keep the stored login, so switching meters after a move
+        needs no password re-entry.
+        """
+
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            username = (
+                str(user_input.get(CONF_USERNAME) or "").strip()
+                or entry.data[CONF_USERNAME]
+            )
+            password = (
+                str(user_input.get(CONF_PASSWORD) or "") or (entry.data[CONF_PASSWORD])
+            )
+            if await self._async_try_validate(username, password, errors):
+                self._credentials = {
+                    CONF_USERNAME: username,
+                    CONF_PASSWORD: password,
+                }
+                return await self.async_step_reconfigure_meter()
         return self.async_show_form(
-            step_id="meter",
-            data_schema=vol.Schema({vol.Required(CONF_METER_REF): vol.In(choices)}),
+            step_id="reconfigure",
+            data_schema=self.add_suggested_values_to_schema(
+                vol.Schema(
+                    {
+                        vol.Optional(CONF_USERNAME): str,
+                        vol.Optional(CONF_PASSWORD): str,
+                    }
+                ),
+                {CONF_USERNAME: entry.data[CONF_USERNAME]},
+            ),
+            errors=errors,
+        )
+
+    async def async_step_reconfigure_meter(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Switch the entry to another meter while keeping its statistics."""
+
+        entry = self._get_reconfigure_entry()
+        if user_input is not None:
+            meter = self._selected_meter(str(user_input[CONF_METER_REF]))
+            if meter is None:
+                return self.async_abort(reason="meter_not_listed")
+            unique_id = opaque_meter_unique_id(meter.account_ref, meter.meter_ref)
+            if any(
+                other.unique_id == unique_id
+                for other in self._async_current_entries(include_ignore=False)
+                if other.entry_id != entry.entry_id
+            ):
+                return self.async_abort(reason="already_configured")
+            # CONF_STATISTIC_SUFFIX is deliberately untouched: the statistic IDs,
+            # history, and Energy dashboard selection carry over to the new meter.
+            return self.async_update_reload_and_abort(
+                entry,
+                unique_id=unique_id,
+                data_updates={
+                    **self._credentials,
+                    CONF_ACCOUNT_REF: meter.account_ref,
+                    CONF_METER_REF: meter.meter_ref,
+                },
+            )
+        current = opaque_meter_unique_id(
+            entry.data[CONF_ACCOUNT_REF], entry.data[CONF_METER_REF]
+        )
+        return self.async_show_form(
+            step_id="reconfigure_meter",
+            data_schema=self._meter_schema(current),
         )
 
     async def async_step_reauth(self, entry_data: dict[str, Any]) -> ConfigFlowResult:
@@ -151,13 +260,7 @@ class LongmontUtilityConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             username = str(user_input[CONF_USERNAME]).strip()
             password = str(user_input[CONF_PASSWORD])
-            try:
-                await self._async_validate(username, password)
-            except InvalidAuth:
-                errors["base"] = "invalid_auth"
-            except PortalError:
-                errors["base"] = "cannot_connect"
-            else:
+            if await self._async_try_validate(username, password, errors):
                 return self.async_update_reload_and_abort(
                     entry,
                     data_updates={

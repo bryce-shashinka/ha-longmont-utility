@@ -103,6 +103,18 @@ City's read dates differ.
 - The portal's non-data `* Note:` footer is ignored; other malformed rows still
   fail validation and leave the prior archive unchanged.
 - Expired credentials trigger Home Assistant's reauthentication flow.
+- Logins that can see several utility accounts or meters are supported: setup
+  lists every smart electric meter the login can see (labelled by the portal's
+  own description, or the last four characters of the meter reference).
+- After a move or meter replacement, open the entry and choose
+  **Reconfigure** to pick the new meter. Leave the login fields blank to keep
+  the stored login. The statistic IDs do not change, so history and the Energy
+  dashboard selection carry over.
+- If the configured account or meter disappears from the portal, or the login
+  has no authorized account (for example expired guest access), a repair issue
+  names the problem and imports pause until it is fixed. Other refresh errors
+  name the failing step (for example `utility export request failed (HTTP
+  500)`) instead of a generic failure.
 - Portal outages preserve previously imported data and are retried later.
 
 The three diagnostic sensors report the last successful update, latest utility

@@ -230,3 +230,28 @@ packages.
 - The 2026-10-13 page states no effective date and matches the built-in 2026
   schedule exactly ($17.50; 10.57/12.45/16.18¢ and 11.64/13.73/17.83¢ at
   750/1,500 kWh).
+
+## 2026-12-23 — Multiple meters, reconfigure, specific errors (0.4.0)
+
+- Live entry had been in `setup_retry` ("utility portal refresh failed") since
+  about 2026-10-15; statistics stopped at 2026-10-14. Every attempt failed at
+  the last step: the `ExcelExport` POST returned a non-200 status, which 0.3.0
+  reported only as a generic refresh failure.
+- The client now lists every authorized account (deduplicated, same-origin
+  links only) and every meter on the smart-meter page (hidden inputs and
+  `<select>` options). Refresh selects the configured account when several
+  exist, loads the smart-meter page, and confirms the configured meter is
+  still listed before requesting the chart and export.
+- New specific errors: no authorized account, account not found, no meters,
+  meter not found, session expired, export failed (with HTTP status), export
+  key replaced by an HTML page, and invalid CSV (previously an uncaught
+  `ValueError`). The first four raise an error-level repair issue.
+- Added a reconfigure flow to switch meters (e.g. after a move) that keeps
+  `statistic_suffix`, so statistic IDs, history and Energy settings carry
+  over; the unique ID follows the new meter and conflicts abort.
+- The export POST now sends an empty form body with the form content type,
+  as the browser does. Refresh steps log HTTP status at debug level without
+  references, keys or page content. The user step no longer echoes the
+  password back as a suggested value after an error.
+- No config-entry migration is needed: stored data keys are unchanged.
+

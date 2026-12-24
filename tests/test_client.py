@@ -133,7 +133,7 @@ def test_discovers_the_authorized_meter() -> None:
         MeterInfo(
             account_ref="acct-test-1",
             meter_ref="meter-test-1",
-            label="Longmont electric meter",
+            label="Electric meter ending st-1",
         ),
     )
     assert session.requests[0][:2] == (
@@ -146,6 +146,7 @@ def test_downloads_and_parses_the_two_stage_export() -> None:
     session = FakeSession(
         [
             FakeResponse(text=METER_HTML),
+            FakeResponse(text=METER_HTML),
             FakeResponse(text="synthetic-export-key"),
             FakeResponse(
                 body=synthetic_csv().encode(),
@@ -154,6 +155,7 @@ def test_downloads_and_parses_the_two_stage_export() -> None:
         ]
     )
     client = LongmontPortalClient(session, "person@example.invalid", "not-a-secret")
+    client._account_page = ACCOUNT_HTML
     meter = MeterInfo("acct-test-1", "meter-test-1", "Longmont electric meter")
 
     parsed = asyncio.run(
@@ -161,8 +163,12 @@ def test_downloads_and_parses_the_two_stage_export() -> None:
     )
 
     assert parsed[0].total_kwh == 12
-    assert session.requests[0][:2] == ("POST", "/app/capricorn")
-    assert session.requests[0][2]["data"] == {
+    assert session.requests[0][:2] == (
+        "GET",
+        "/app/capricorn?para=smartMeterConsumV3&inquiryType=hydro&tab=SMCONSUM",
+    )
+    assert session.requests[1][:2] == ("POST", "/app/capricorn")
+    assert session.requests[1][2]["data"] == {
         "para": "smartMeterConsumV3",
         "userAction": "refreshChart",
         "type": "daily",
@@ -187,6 +193,7 @@ def test_accepts_portal_force_download_for_csv_attachment() -> None:
     session = FakeSession(
         [
             FakeResponse(text=METER_HTML),
+            FakeResponse(text=METER_HTML),
             FakeResponse(text="synthetic-export-key"),
             FakeResponse(
                 body=synthetic_csv().encode(),
@@ -198,6 +205,7 @@ def test_accepts_portal_force_download_for_csv_attachment() -> None:
         ]
     )
     client = LongmontPortalClient(session, "person@example.invalid", "not-a-secret")
+    client._account_page = ACCOUNT_HTML
     meter = MeterInfo("acct-test-1", "meter-test-1", "Longmont electric meter")
 
     parsed = asyncio.run(
@@ -321,6 +329,7 @@ def test_interval_timezone_is_longmont_local_time() -> None:
     session = FakeSession(
         [
             FakeResponse(text=METER_HTML),
+            FakeResponse(text=METER_HTML),
             FakeResponse(text="synthetic-export-key"),
             FakeResponse(
                 body=synthetic_csv().encode(),
@@ -329,6 +338,7 @@ def test_interval_timezone_is_longmont_local_time() -> None:
         ]
     )
     client = LongmontPortalClient(session, "person@example.invalid", "not-a-secret")
+    client._account_page = ACCOUNT_HTML
     meter = MeterInfo("acct-test-1", "meter-test-1", "Longmont electric meter")
 
     parsed = asyncio.run(

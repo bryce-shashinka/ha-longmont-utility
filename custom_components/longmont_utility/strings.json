@@ -1,11 +1,16 @@
 {
   "config": {
     "abort": {
-      "already_configured": "This meter is already configured."
+      "already_configured": "This meter is already configured.",
+      "reconfigure_successful": "The meter selection was updated. Existing history and Energy dashboard settings are kept.",
+      "reauth_successful": "Reauthentication was successful.",
+      "meter_not_listed": "The selected meter is no longer listed by the utility portal. Start again."
     },
     "error": {
       "cannot_connect": "Unable to connect to the utility portal.",
-      "invalid_auth": "Invalid email or password."
+      "invalid_auth": "Invalid email or password.",
+      "no_accounts": "This login has no utility account authorized. If it is a guest login, check that guest access is still granted and has not expired.",
+      "no_meters": "The utility portal shows no smart electric meter for this login."
     },
     "step": {
       "user": {
@@ -19,7 +24,8 @@
         "data": {
           "meter_ref": "Electric meter"
         },
-        "title": "Select a meter"
+        "title": "Select a meter",
+        "description": "Choose the electric meter to import. If you moved, pick the meter for your current service address."
       },
       "reauth_confirm": {
         "data": {
@@ -27,6 +33,21 @@
           "username": "Email"
         },
         "title": "Reconnect to Longmont Utility"
+      },
+      "reconfigure": {
+        "title": "Change Longmont meter",
+        "description": "Leave the fields blank to keep the stored login. The next step lists every electric meter the login can see.",
+        "data": {
+          "username": "Email",
+          "password": "Password"
+        }
+      },
+      "reconfigure_meter": {
+        "title": "Select a meter",
+        "description": "Choose the electric meter this entry should follow. Imported history and the Energy dashboard statistic are kept.",
+        "data": {
+          "meter_ref": "Electric meter"
+        }
       }
     }
   },
@@ -65,6 +86,22 @@
     "rates_unreadable": {
       "title": "Longmont rate page could not be read",
       "description": "The residential rate page at {url} could not be read or validated for {days} consecutive days. Estimated costs keep using the last known rates until it can be read again."
+    },
+    "no_accounts": {
+      "title": "Longmont login has no utility account",
+      "description": "The utility portal login for '{title}' no longer has any utility account authorized. If it is a guest login, the account owner must grant (or renew) Smart Meter :: Electricity guest access. Then open Settings > Devices & services > Longmont Utility, choose Reconfigure on '{title}', and pick the current meter. Imports are paused until then."
+    },
+    "account_not_found": {
+      "title": "Longmont utility account no longer available",
+      "description": "The utility account configured for '{title}' is no longer authorized for its portal login (for example after moving or closing an account). Open Settings > Devices & services > Longmont Utility, choose Reconfigure on '{title}', and pick the current meter. Imports are paused until then."
+    },
+    "no_meters": {
+      "title": "No Longmont smart electric meter found",
+      "description": "The utility portal shows no smart electric meter for the account configured for '{title}'. Open Settings > Devices & services > Longmont Utility, choose Reconfigure on '{title}', and pick the current meter. Imports are paused until then."
+    },
+    "meter_not_found": {
+      "title": "Longmont electric meter no longer listed",
+      "description": "The electric meter configured for '{title}' is no longer listed on its utility account (for example after a move or meter replacement). Open Settings > Devices & services > Longmont Utility, choose Reconfigure on '{title}', and pick the current meter. Imports are paused until then."
     }
   }
 }
