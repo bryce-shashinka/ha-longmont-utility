@@ -400,3 +400,39 @@ def test_export_is_submitted_like_the_browser_form() -> None:
     method, _, kwargs = session.requests[-1]
     assert method == "POST"
     assert kwargs["headers"] == {"Content-Type": "application/x-www-form-urlencoded"}
+
+
+def test_page_structure_summary_has_names_and_counts_but_no_values() -> None:
+    from custom_components.longmont_utility.client import describe_page_structure
+
+    page = """
+    <html><head><title> Smart Meter 12345678 </title></head><body>
+    <p>Service at 100 Example St Unit A, Jane Doe</p>
+    <form name="hydroInquiry" action="/app/capricorn?inAccountNumber=acct-secret">
+      <input type="hidden" name="meterNumber" value="meter-secret-0001">
+      <input name="addr_98765432" value="100 Example St">
+      <select id="usageMeter"><option value="m1">Unit A meter-secret-0001</option>
+      <option value="m2">Unit B</option></select>
+    </form><iframe src="/app/x?key=secret-key"></iframe></body></html>
+    """
+
+    summary = describe_page_structure(page)
+
+    assert "input:meterNumber" in summary
+    assert "select:usageMeter" in summary
+    assert "usageMeter(2 options)" in summary
+    assert "iframe=1" in summary
+    assert "hydroInquiry" in summary
+    assert "addr_#" in summary
+    assert "Smart Meter #" in summary
+    for secret in (
+        "meter-secret",
+        "acct-secret",
+        "secret-key",
+        "Example St",
+        "Jane",
+        "Unit",
+        "12345678",
+        "98765432",
+    ):
+        assert secret not in summary

@@ -270,3 +270,10 @@ packages.
   readings already archived before that date are kept and the new meter only
   fills gaps there. A changed email requires its password.
 
+
+## 2026-12-23 — Smart-meter page structure diagnostic (0.4.1)
+
+- 0.4.0 showed the live smart-meter page lists no meter for the configured
+  account. When no meter is found, a debug log now summarizes the page shape:
+  title, element counts, form and select names with field names and option
+  counts. Values, visible text, link targets and long numbers are never logged.

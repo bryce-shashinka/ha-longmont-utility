@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import ssl
 from dataclasses import dataclass
 from datetime import date
@@ -225,6 +226,81 @@ class _PortalHtmlParser(HTMLParser):
             self._option.text += data
 
 
+_NAME_ALLOWED = re.compile(r"[^A-Za-z0-9_.:\[\]-]")
+_LONG_DIGITS = re.compile(r"\d{4,}")
+STRUCTURE_TAGS = ("form", "input", "select", "option", "iframe", "script", "table", "a")
+
+
+def _safe_name(name: str | None) -> str:
+    """Return a field name fit for logs: identifier characters, no long numbers."""
+
+    cleaned = _NAME_ALLOWED.sub("", name or "")[:40]
+    return _LONG_DIGITS.sub("#", cleaned) or "?"
+
+
+class _PageStructure(HTMLParser):
+    """Record a page's shape (names and counts only, never values or text)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.title = ""
+        self.counts: dict[str, int] = dict.fromkeys(STRUCTURE_TAGS, 0)
+        self.forms: list[tuple[str, list[str]]] = []
+        self.selects: list[tuple[str, int]] = []
+        self._fields: list[str] | None = None
+        self._in_title = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        values = dict(attrs)
+        if tag in self.counts:
+            self.counts[tag] += 1
+        if tag == "title":
+            self._in_title = True
+        elif tag == "form":
+            self._fields = []
+            self.forms.append(
+                (_safe_name(values.get("name") or values.get("id")), self._fields)
+            )
+        elif tag in ("input", "select", "textarea", "button"):
+            name = values.get("name") or values.get("id")
+            if name and self._fields is not None:
+                self._fields.append(f"{tag}:{_safe_name(name)}")
+            if tag == "select":
+                self.selects.append((_safe_name(name), 0))
+        elif tag == "option" and self.selects:
+            name, count = self.selects[-1]
+            self.selects[-1] = (name, count + 1)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "title":
+            self._in_title = False
+        elif tag == "form":
+            self._fields = None
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title:
+            self.title += data
+
+
+def describe_page_structure(payload: str) -> str:
+    """Summarize a page's structure for debug logs without any values or text."""
+
+    page = _PageStructure()
+    page.feed(payload)
+    page.close()
+    title = _LONG_DIGITS.sub("#", " ".join(page.title.split()))[:80]
+    markers = [marker for marker in METER_PAGE_MARKERS if marker in payload]
+    forms = "; ".join(
+        f"{name}[{', '.join(fields) or '-'}]" for name, fields in page.forms
+    )
+    selects = ", ".join(f"{name}({count} options)" for name, count in page.selects)
+    counts = ", ".join(f"{tag}={count}" for tag, count in page.counts.items())
+    return (
+        f"title={title!r} markers={markers} counts=({counts}) "
+        f"forms=({forms or '-'}) selects=({selects or '-'})"
+    )
+
+
 def _parse_html(payload: str) -> _PortalHtmlParser:
     parser = _PortalHtmlParser()
     parser.feed(payload)
@@ -434,6 +510,10 @@ class LongmontPortalClient:
             raise PortalProtocolError("utility portal smart-meter page changed")
         meters = _meters(meter_html, account_ref)
         _LOGGER.debug("Smart-meter page lists %d meter(s)", len(meters))
+        if not meters and _LOGGER.isEnabledFor(logging.DEBUG):
+            _LOGGER.debug(
+                "Smart-meter page structure: %s", describe_page_structure(meter_html)
+            )
         return meters
 
     async def discover_meters(self) -> tuple[MeterInfo, ...]:
