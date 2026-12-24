@@ -227,15 +227,28 @@ class _PortalHtmlParser(HTMLParser):
 
 
 _NAME_ALLOWED = re.compile(r"[^A-Za-z0-9_.:\[\]-]")
-_LONG_DIGITS = re.compile(r"\d{4,}")
+_DIGIT = re.compile(r"\d")
 STRUCTURE_TAGS = ("form", "input", "select", "option", "iframe", "script", "table", "a")
+MAX_LOGGED_FORMS = 20
+MAX_LOGGED_FIELDS = 50
+MAX_LOGGED_SELECTS = 20
+MAX_STRUCTURE_LENGTH = 2048
 
 
 def _safe_name(name: str | None) -> str:
-    """Return a field name fit for logs: identifier characters, no long numbers."""
+    """Return a field name fit for logs, or only its length if it may hold data.
 
-    cleaned = _NAME_ALLOWED.sub("", name or "")[:40]
-    return _LONG_DIGITS.sub("#", cleaned) or "?"
+    Every digit is masked; names with several digits or unusual length are
+    likely generated from data (row keys, tokens) and are not logged at all.
+    """
+
+    raw = name or ""
+    cleaned = _NAME_ALLOWED.sub("", raw)
+    if not cleaned:
+        return "?"
+    if len(cleaned) > 32 or len(_DIGIT.findall(cleaned)) > 2 or cleaned != raw:
+        return f"?(len={len(raw)})"
+    return _DIGIT.sub("#", cleaned)
 
 
 class _PageStructure(HTMLParser):
@@ -244,42 +257,59 @@ class _PageStructure(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.title = ""
+        self.title_done = False
         self.counts: dict[str, int] = dict.fromkeys(STRUCTURE_TAGS, 0)
         self.forms: list[tuple[str, list[str]]] = []
-        self.selects: list[tuple[str, int]] = []
-        self._fields: list[str] | None = None
+        self.selects: list[list[str | int]] = []
+        self._form_stack: list[list[str]] = []
+        self._in_select = False
         self._in_title = False
+        self._in_body = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = dict(attrs)
         if tag in self.counts:
             self.counts[tag] += 1
+        if tag in ("body", "svg", "math"):
+            self._in_body = True
         if tag == "title":
-            self._in_title = True
+            # Only the document's first head title; never SVG or body titles.
+            self._in_title = not (self._in_body or self.title_done)
         elif tag == "form":
-            self._fields = []
+            fields: list[str] = []
+            self._form_stack.append(fields)
             self.forms.append(
-                (_safe_name(values.get("name") or values.get("id")), self._fields)
+                (_safe_name(values.get("name") or values.get("id")), fields)
             )
         elif tag in ("input", "select", "textarea", "button"):
             name = values.get("name") or values.get("id")
-            if name and self._fields is not None:
-                self._fields.append(f"{tag}:{_safe_name(name)}")
+            if name and self._form_stack:
+                self._form_stack[-1].append(f"{tag}:{_safe_name(name)}")
             if tag == "select":
-                self.selects.append((_safe_name(name), 0))
-        elif tag == "option" and self.selects:
-            name, count = self.selects[-1]
-            self.selects[-1] = (name, count + 1)
+                self.selects.append([_safe_name(name), 0])
+                self._in_select = True
+        elif tag == "option" and self._in_select and self.selects:
+            count = self.selects[-1][1]
+            self.selects[-1][1] = int(count) + 1
 
     def handle_endtag(self, tag: str) -> None:
-        if tag == "title":
+        if tag == "title" and self._in_title:
             self._in_title = False
-        elif tag == "form":
-            self._fields = None
+            self.title_done = True
+        elif tag == "form" and self._form_stack:
+            self._form_stack.pop()
+        elif tag == "select":
+            self._in_select = False
 
     def handle_data(self, data: str) -> None:
         if self._in_title:
             self.title += data
+
+
+def _limited(items: list[str], limit: int) -> list[str]:
+    if len(items) <= limit:
+        return items
+    return [*items[:limit], f"+{len(items) - limit} more"]
 
 
 def describe_page_structure(payload: str) -> str:
@@ -288,17 +318,33 @@ def describe_page_structure(payload: str) -> str:
     page = _PageStructure()
     page.feed(payload)
     page.close()
-    title = _LONG_DIGITS.sub("#", " ".join(page.title.split()))[:80]
+    title = " ".join(page.title.split())
+    if not page.title_done or "<" in title or len(title) > 120:
+        title = f"<unparsed, len={len(title)}>"
+    else:
+        title = _DIGIT.sub("#", title)
     markers = [marker for marker in METER_PAGE_MARKERS if marker in payload]
     forms = "; ".join(
-        f"{name}[{', '.join(fields) or '-'}]" for name, fields in page.forms
+        _limited(
+            [
+                f"{name}[{', '.join(_limited(fields, MAX_LOGGED_FIELDS)) or '-'}]"
+                for name, fields in page.forms
+            ],
+            MAX_LOGGED_FORMS,
+        )
     )
-    selects = ", ".join(f"{name}({count} options)" for name, count in page.selects)
+    selects = ", ".join(
+        _limited(
+            [f"{name}({count} options)" for name, count in page.selects],
+            MAX_LOGGED_SELECTS,
+        )
+    )
     counts = ", ".join(f"{tag}={count}" for tag, count in page.counts.items())
-    return (
+    summary = (
         f"title={title!r} markers={markers} counts=({counts}) "
         f"forms=({forms or '-'}) selects=({selects or '-'})"
     )
+    return summary[:MAX_STRUCTURE_LENGTH]
 
 
 def _parse_html(payload: str) -> _PortalHtmlParser:
@@ -511,9 +557,11 @@ class LongmontPortalClient:
         meters = _meters(meter_html, account_ref)
         _LOGGER.debug("Smart-meter page lists %d meter(s)", len(meters))
         if not meters and _LOGGER.isEnabledFor(logging.DEBUG):
-            _LOGGER.debug(
-                "Smart-meter page structure: %s", describe_page_structure(meter_html)
-            )
+            try:
+                structure = describe_page_structure(meter_html)
+            except Exception:  # diagnostics must never break a refresh
+                structure = "unavailable"
+            _LOGGER.debug("Smart-meter page structure: %s", structure)
         return meters
 
     async def discover_meters(self) -> tuple[MeterInfo, ...]:
