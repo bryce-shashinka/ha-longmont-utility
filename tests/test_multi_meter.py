@@ -400,3 +400,67 @@ def test_export_is_submitted_like_the_browser_form() -> None:
     method, _, kwargs = session.requests[-1]
     assert method == "POST"
     assert kwargs["headers"] == {"Content-Type": "application/x-www-form-urlencoded"}
+
+
+def test_page_structure_summary_has_names_and_counts_but_no_values() -> None:
+    from custom_components.longmont_utility.client import describe_page_structure
+
+    page = """
+    <html><head><title> Smart Meter 12345678 </title></head><body>
+    <p>Service at 100 Example St Unit A, Jane Doe</p>
+    <form name="hydroInquiry" action="/app/capricorn?inAccountNumber=acct-secret">
+      <input type="hidden" name="meterNumber" value="meter-secret-0001">
+      <input name="addr_98765432" value="100 Example St">
+      <select id="usageMeter"><option value="m1">Unit A meter-secret-0001</option>
+      <option value="m2">Unit B</option></select>
+    </form><iframe src="/app/x?key=secret-key"></iframe></body></html>
+    """
+
+    summary = describe_page_structure(page)
+
+    assert "input:meterNumber" in summary
+    assert "select:usageMeter" in summary
+    assert "usageMeter(2 options)" in summary
+    assert "iframe=1" in summary
+    assert "hydroInquiry" in summary
+    assert "?(len=13)" in summary  # addr_98765432 has too many digits to log
+    assert "Smart Meter ########" in summary
+    for secret in (
+        "meter-secret",
+        "acct-secret",
+        "secret-key",
+        "Example St",
+        "Jane",
+        "Unit",
+        "12345678",
+        "98765432",
+    ):
+        assert secret not in summary
+
+
+def test_page_structure_ignores_body_svg_and_unclosed_titles() -> None:
+    from custom_components.longmont_utility.client import describe_page_structure
+
+    svg = (
+        "<html><head><title>Smart Meter</title></head><body>"
+        "<svg><title>Jane Doe 100 Example St</title></svg></body></html>"
+    )
+    unclosed = "<html><head><title>Smart<body><p>Jane Doe, acct 12-345</p>"
+
+    assert "title='Smart Meter'" in describe_page_structure(svg)
+    assert "Jane" not in describe_page_structure(svg)
+    leaked = describe_page_structure(unclosed)
+    assert "Jane" not in leaked and "<unparsed" in leaked
+
+
+def test_page_structure_masks_token_like_names_and_is_bounded() -> None:
+    from custom_components.longmont_utility.client import describe_page_structure
+
+    page = (
+        '<form name="f"><input name="k_a3f9c2e1b7d4e5f6a7b8c9"><input name="x1"></form>'
+    )
+    summary = describe_page_structure(page)
+    assert "a3f9" not in summary and "input:x#" in summary
+
+    huge = "<form>" + "<input name='field'>" * 100_000 + "</form>"
+    assert len(describe_page_structure(huge)) <= 2048

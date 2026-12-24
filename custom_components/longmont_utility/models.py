@@ -20,4 +20,3 @@ class ParsedDay:
     reading_date: date
     intervals: tuple[IntervalReading, ...]
     total_kwh: Decimal
-
